@@ -8,7 +8,10 @@ final class CookieStore {
 
     static let keychainKey = "com.leshko.freetube.cookies"
 
-    /// CLAUDE.md §9 list. Login is only considered successful when *all* of these are present.
+    /// Classic YouTube web names. Logged for diagnostics; login no longer waits for every
+    /// one. `LOGIN_INFO` in particular is often written after the first youtube.com paint,
+    /// so requiring it left people sitting on "Finishing sign-in…" after Google already
+    /// emailed a successful login.
     static let requiredCookieNames: Set<String> = [
         "SAPISID",
         "__Secure-3PAPISID",
@@ -18,6 +21,16 @@ final class CookieStore {
         "SSID",
         "APISID"
     ]
+
+    /// InnerTube + YouTubeKit actually need a SAPISID (or `__Secure-3PAPISID`) and a SID
+    /// family cookie. The rest improve account pages but must not block sign-in.
+    static func hasRequiredSessionCookies(_ names: Set<String>) -> Bool {
+        let hasSapi = names.contains("SAPISID") || names.contains("__Secure-3PAPISID")
+        let hasSid = names.contains("SID")
+            || names.contains("__Secure-3PSID")
+            || names.contains("__Secure-1PSID")
+        return hasSapi && hasSid
+    }
 
     private let log = AppLog(subsystem: "com.leshko.freetube", category: "CookieStore")
 
@@ -43,54 +56,19 @@ final class CookieStore {
         log.info("[cookies] keychain cleared")
     }
 
-    /// Builds a `Cookie:` header string from a list of `HTTPCookie`. Filters to YouTube/Google
-    /// cookies and **deduplicates by name**, preferring the entry with the most general domain
-    /// scope.
-    ///
-    /// Why the dedupe matters: when the WKWebView's redirect chain visits
-    /// `accounts.google.com → m.youtube.com → www.youtube.com`, YouTube sets multiple cookies
-    /// with the same name but different domain attributes — e.g. one `SID` scoped to
-    /// `m.youtube.com` and another scoped to `.youtube.com`. Concatenating both into a single
-    /// `Cookie:` header sends `SID=mobile; SID=cross-domain;`, and YouTube's server picks one
-    /// (often the first) which can be the mobile-only value that fails to validate at
-    /// `www.youtube.com/youtubei/v1/...`. Picking the broadest-domain variant per name fixes
-    /// the resulting "logged out despite valid cookies" symptom.
+    /// Only cookies applicable to https://www.youtube.com/ may enter the Keychain header.
+    /// A Google-only or m.youtube.com-only pair must not complete the YouTube login bounce.
     func makeHeader(from cookies: [HTTPCookie]) -> String? {
+        let now = Date()
         let scoped = cookies.filter {
-            $0.domain.hasSuffix("youtube.com") || $0.domain.hasSuffix(".google.com")
+            [".youtube.com", "youtube.com", "www.youtube.com", ".www.youtube.com"].contains($0.domain.lowercased())
+                && $0.path == "/" && !$0.value.isEmpty
+                && ($0.expiresDate.map { $0 > now } ?? true)
         }
-
-        // Domain inventory — quick way to confirm we have cookies from `.youtube.com` (cross-
-        // subdomain) and not just `m.youtube.com` or `www.youtube.com` scoped variants.
-        let domainSummary = Dictionary(grouping: scoped, by: \.domain)
-            .map { "\($0.key)=\($0.value.count)" }
-            .sorted()
-            .joined(separator: ", ")
-        log.info("[cookies] makeHeader: incoming \(cookies.count, privacy: .public) total / \(scoped.count, privacy: .public) yt+google-scoped — domains: [\(domainSummary, privacy: .public)]")
-
-        // **Preference rules** (in order of priority — first wins):
-        //   1. Prefer the YouTube-scoped cookie. The auth redirect lands on m.youtube.com which
-        //      causes YouTube to set its session cookies AND Google to set its own session
-        //      cookies under `.google.com`. We're sending the request to `www.youtube.com`, and
-        //      a real browser would only attach cookies whose domain matches that host — never
-        //      the `.google.com` variants. Picking the Google ones (as the old "shorter domain"
-        //      heuristic did when both `.youtube.com` and `.google.com` were 12 chars long)
-        //      produced "logged out" responses despite identical cookie names.
-        //   2. Among multiple YouTube-scoped variants, prefer leading-dot (`.youtube.com` over
-        //      `m.youtube.com`) since the dot version is cross-subdomain.
-        //   3. Final tiebreaker: shorter domain string.
-        func rank(_ cookie: HTTPCookie) -> (Int, Int, Int) {
-            let dom = cookie.domain
-            let ytScope: Int
-            if dom.hasSuffix("youtube.com") {
-                ytScope = 0           // best
-            } else if dom.hasSuffix("google.com") {
-                ytScope = 1           // worst — last resort
-            } else {
-                ytScope = 2
-            }
-            let dotFlag = dom.hasPrefix(".") ? 0 : 1
-            return (ytScope, dotFlag, dom.count)
+        // Prefer the cross-subdomain cookie to a host-only duplicate.
+        func rank(_ cookie: HTTPCookie) -> (Int, Int) {
+            let domain = cookie.domain.lowercased()
+            return (domain == ".youtube.com" ? 0 : 1, domain.count)
         }
         let grouped = Dictionary(grouping: scoped, by: \.name)
         var chosen: [HTTPCookie] = []
@@ -108,13 +86,23 @@ final class CookieStore {
         }
 
         let chosenNames = Set(chosen.map(\.name))
-        let missing = Self.requiredCookieNames.subtracting(chosenNames).sorted()
-        guard missing.isEmpty else {
-            log.notice("[cookies] makeHeader: incomplete — missing=[\(missing.joined(separator: ","), privacy: .public)]")
+        let missingClassic = Self.requiredCookieNames.subtracting(chosenNames).sorted()
+        guard Self.hasRequiredSessionCookies(chosenNames) else {
+            log.notice("[cookies] makeHeader: incomplete — missing=[\(missingClassic.joined(separator: ","), privacy: .public)]")
             return nil
         }
+        if !missingClassic.isEmpty {
+            log.info("[cookies] makeHeader: usable without classic names=[\(missingClassic.joined(separator: ","), privacy: .public)]")
+        }
         let dropped = scoped.count - chosen.count
-        let header = chosen.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+        var pairs = chosen.map { "\($0.name)=\($0.value)" }
+        // YouTubeKit's SAPISIDHASH helper only looks for `SAPISID=`. The WEB client often
+        // mints `__Secure-3PAPISID` first; alias it so the in-process hash succeeds.
+        if !chosenNames.contains("SAPISID"),
+           let papisid = chosen.first(where: { $0.name == "__Secure-3PAPISID" }) {
+            pairs.append("SAPISID=\(papisid.value)")
+        }
+        let header = pairs.joined(separator: "; ")
 
         // Sanity-check the auth-critical names so we can confirm dedup didn't accidentally drop
         // them. We log presence + the domain we kept (not the value).
@@ -122,8 +110,6 @@ final class CookieStore {
         for name in critical {
             if let cookie = chosen.first(where: { $0.name == name }) {
                 log.info("[cookies] kept \(name, privacy: .public) domain=\(cookie.domain, privacy: .public) length=\(cookie.value.count, privacy: .public)")
-            } else {
-                log.notice("[cookies] MISSING after dedup: \(name, privacy: .public)")
             }
         }
 

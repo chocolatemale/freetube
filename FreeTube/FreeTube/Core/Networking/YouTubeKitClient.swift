@@ -15,11 +15,10 @@ nonisolated final class YouTubeKitClient: @unchecked Sendable {
     /// but its per-format `/videoplayback` URLs are PoT-protected → segment fetches 403.
     let model = YouTubeModel()
 
-    /// Alternate model identified as `TVHTML5_SIMPLY_EMBEDDED_PLAYER`. This client is exempt from
-    /// YouTube's Proof-of-Origin-Token enforcement, so its `/videoplayback` URLs play without 403.
-    /// Used as the fallback in `VideoService.fetchInfoViaTVHTML5(id:)` when the iOS client returns
-    /// only PoT-protected adaptive streams. Shares the visitor token from `model` so YouTube treats
-    /// them as the same anonymous session.
+    /// Alternate model identified as `TVHTML5`. The old `TVHTML5_SIMPLY_EMBEDDED_PLAYER`
+    /// client now answers "YouTube is no longer supported in this application or device."
+    /// Used as the fallback in `VideoService.fetchInfoViaTVHTML5(id:)` when the iOS client
+    /// returns only PoT-protected adaptive streams.
     let tvHtmlModel = YouTubeModel()
 
     private let log = AppLog(subsystem: "com.leshko.freetube", category: "YouTubeKitClient")
@@ -29,10 +28,9 @@ nonisolated final class YouTubeKitClient: @unchecked Sendable {
     }
 
     /// Replaces the `.videoInfos` request the default `YouTubeKitClient.tvHtmlModel` would otherwise
-    /// build for the IOS client. Mirrors YouTubeKit's own `getFormatsHeaders()` structure but with
-    /// the `TVHTML5_SIMPLY_EMBEDDED_PLAYER` payload that NewPipe / yt-dlp use to side-step PoT.
+    /// build for the IOS client. Uses current `TVHTML5`, not the retired simply-embedded player.
     private func installTVHTML5Overrides() {
-        let bodyPrefix = #"{"context":{"client":{"clientName":"TVHTML5_SIMPLY_EMBEDDED_PLAYER","clientVersion":"2.0","clientScreen":"EMBED","platform":"TV","hl":"en","gl":"US","clientFormFactor":"UNKNOWN_FORM_FACTOR"},"thirdParty":{"embedUrl":"https://www.youtube.com/"}},"contentCheckOk":true,"racyCheckOk":true,"videoId":""#
+        let bodyPrefix = #"{"context":{"client":{"clientName":"TVHTML5","clientVersion":"7.20250923.13.00","platform":"TV","hl":"en","gl":"US"},"user":{"lockedSafetyMode":false}},"contentCheckOk":true,"racyCheckOk":true,"videoId":""#
         let headers = HeadersList(
             url: URL(string: "https://www.youtube.com/youtubei/v1/player")!,
             method: .POST,

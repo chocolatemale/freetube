@@ -29,7 +29,7 @@ final class MusicService: MusicServicing, @unchecked Sendable {
     private let log = AppLog(subsystem: "com.leshko.freetube", category: "MusicService")
 
     private static let origin = "https://music.youtube.com"
-    private static let clientVersion = "1.20250915.01.00"
+    private static let clientVersion = "1.20260919.01.00"
     private static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
 
     init(client: YouTubeKitClient = .shared) {
@@ -127,9 +127,9 @@ final class MusicService: MusicServicing, @unchecked Sendable {
             throw YouTubeServiceError.network(error)
         }
         guard let http = response as? HTTPURLResponse else { throw YouTubeServiceError.streamExtractionFailed }
-        if http.statusCode == 401 || http.statusCode == 403 {
-            log.notice("[music] HTTP \(http.statusCode, privacy: .public) on \(endpoint, privacy: .public) — treating as expired session")
-            throw YouTubeServiceError.cookieExpired
+        if let expired = InnerTubeHTTP.sessionError(statusCode: http.statusCode, body: data) {
+            log.notice("[music] HTTP \(http.statusCode, privacy: .public) on \(endpoint, privacy: .public) — session looks expired")
+            throw expired
         }
         guard (200..<300).contains(http.statusCode) else {
             log.error("[music] HTTP \(http.statusCode, privacy: .public) on \(endpoint, privacy: .public)")

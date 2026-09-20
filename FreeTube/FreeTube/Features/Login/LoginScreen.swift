@@ -23,9 +23,10 @@ struct LoginScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") { coordinator.cancelCapture(); dismiss() }
                 }
             }
+            .onDisappear { coordinator.cancelCapture() }
             .onChange(of: coordinator.state) { _, new in
                 if case .succeeded = new { dismiss() }
             }

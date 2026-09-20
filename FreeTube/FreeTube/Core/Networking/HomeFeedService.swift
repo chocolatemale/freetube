@@ -20,7 +20,7 @@ final class HomeFeedService: HomeFeedServicing, @unchecked Sendable {
     private let log = AppLog(subsystem: "com.leshko.freetube", category: "HomeFeedService")
 
     private static let origin = "https://www.youtube.com"
-    private static let clientVersion = "2.20260213.01.00"
+    private static let clientVersion = "2.20260919.01.00"
     private static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.2 Safari/605.1.15"
 
     init(client: YouTubeKitClient = .shared) {
@@ -91,7 +91,9 @@ final class HomeFeedService: HomeFeedServicing, @unchecked Sendable {
             throw YouTubeServiceError.network(error)
         }
         guard let http = response as? HTTPURLResponse else { throw YouTubeServiceError.streamExtractionFailed }
-        if http.statusCode == 401 || http.statusCode == 403 { throw YouTubeServiceError.cookieExpired }
+        if let expired = InnerTubeHTTP.sessionError(statusCode: http.statusCode, body: data) {
+            throw expired
+        }
         guard (200..<300).contains(http.statusCode) else {
             throw YouTubeServiceError.network(NSError(domain: "HomeFeedService", code: http.statusCode))
         }

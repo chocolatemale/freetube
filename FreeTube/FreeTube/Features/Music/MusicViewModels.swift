@@ -42,9 +42,6 @@ final class MusicSurfaceViewModel {
             hasLoaded = true
         } catch {
             errorState = ErrorState(from: error)
-            if case YouTubeServiceError.cookieExpired = error {
-                await SessionManager.shared.handleExpiredSession()
-            }
         }
     }
 

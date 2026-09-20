@@ -49,6 +49,10 @@ final class PlaybackResolver: PlaybackResolving {
                 )
             } catch is CancellationError {
                 throw CancellationError()
+            } catch YouTubeServiceError.notAuthenticated {
+                throw YouTubeServiceError.notAuthenticated
+            } catch YouTubeServiceError.cookieExpired {
+                throw YouTubeServiceError.cookieExpired
             } catch {
                 log.notice("Native resolver failed for \(videoID, privacy: .public)")
             }

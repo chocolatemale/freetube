@@ -55,9 +55,9 @@ final class SessionManager {
         log.info("[session] signOut complete → status=.loggedOut")
     }
 
-    /// Called by error-handling layer when 401-equivalent or `cookieExpired` is observed.
+    /// User-initiated Sign out / Reset session only. Network errors must not call this.
     func handleExpiredSession() async {
-        log.error("[session] expired — clearing cookies and routing to login")
+        log.info("[session] user reset — clearing cookies")
         await signOut()
     }
 }

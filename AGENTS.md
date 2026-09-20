@@ -216,3 +216,27 @@ Xcode 27 ships no Simulator.app; the GUI is `Xcode.app/Contents/Applications/Dev
   `LOGIN_REQUIRED` player response is a bot wall. Cookie `/player` (IOS then
   TVHTML5) is the signed-in fallback. Do not resurrect the simply-embedded TV
   client, and do not call `handleExpiredSession` from playback or feed errors.
+
+## Authenticated playback regression (2026-09-20)
+
+- Browser cookies do not authenticate `IOS` `/player` (HTTP 400). Signed-in playback
+  must use Safari `WEB` with the current authenticated watch page's context, visitor,
+  session index / delegated account and STS, not hardcoded IOS/TV versions. Extract STS
+  from that page (or its allowlisted player JS); never guess/pin it. Use `DATASYNC_ID`
+  to bind the modern SID authorization hash and route brand accounts when present.
+- `NativeStreamService` must try WEB first when signed in. Returning an anonymous URL
+  first can fail later in AVPlayer, which excludes the whole native strategy and never
+  reaches the authenticated fallback. For Music, extract the default audio rendition
+  from authenticated HLS too, before caching. Preserve anonymous fallback and cancellation.
+- A playable response must be `OK`, match the requested video ID, and supply an HTTPS
+  googlevideo URL. Progressive candidates must contain both supported video and audio,
+  respect the quality cap, and cannot be cipher-only/adaptive video-only entries.
+- Google-only cookies can already contain SAPISID + SID while YouTube is still bouncing.
+  `CookieStore.makeHeader` accepts only nonempty, unexpired cookies applicable to
+  www.youtube.com at path `/`; never complete login from Google/mobile-only/lookalike
+  domains or combine half a YouTube pair with half a Google pair. Cancel login capture on
+  dismiss/reset and recheck cancellation after the async cookie snapshot.
+- TestFlight group POST 409 is not proof of membership: read the relationship and retry
+  until it really exists before claiming distribution. Read membership from
+  `/betaGroups/{id}/relationships/builds`; this account rejects the inverse build-side
+  endpoint with 403. Verify `IN_BETA_TESTING` separately.

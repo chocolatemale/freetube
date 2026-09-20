@@ -12,10 +12,18 @@ protocol NativeStreamServicing: Sendable {
 
 final class NativeStreamService: NativeStreamServicing, @unchecked Sendable {
     private let cache: StreamURLCache
+    private let authenticatedPlayer: any InnerTubePlayerServicing
+    private let hasAuthenticatedSession: @Sendable () -> Bool
     private let log = AppLog(subsystem: "com.leshko.freetube", category: "NativeStreamService")
 
-    init(cache: StreamURLCache = .shared) {
+    init(
+        cache: StreamURLCache = .shared,
+        authenticatedPlayer: any InnerTubePlayerServicing = InnerTubePlayerService.shared,
+        hasAuthenticatedSession: @escaping @Sendable () -> Bool = { !YouTubeKitClient.shared.cookies.isEmpty }
+    ) {
         self.cache = cache
+        self.authenticatedPlayer = authenticatedPlayer
+        self.hasAuthenticatedSession = hasAuthenticatedSession
     }
 
     /// Returns an HLS, progressive video, or audio-only URL suitable for `AVPlayer`.
@@ -31,6 +39,18 @@ final class NativeStreamService: NativeStreamServicing, @unchecked Sendable {
 
         let startedAt = Date()
         log.info("Resolving native stream for \(videoID, privacy: .public) at \(quality.rawValue, privacy: .public) live=\(video.isLive, privacy: .public)")
+        // A browser login cannot authenticate IOS. Use the matching WEB session first;
+        // anonymous extraction remains useful when the authenticated request is rejected.
+        let attemptedAuthentication = hasAuthenticatedSession()
+        if attemptedAuthentication {
+            do {
+                return try await resolveAuthenticated(videoID: videoID, quality: quality, cacheKey: cacheKey, startedAt: startedAt)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                log.notice("Authenticated WEB extraction failed for \(videoID, privacy: .public); trying anonymous extraction")
+            }
+        }
         let youtube = YouTube(videoID: videoID, methods: [.local])
 
         do {
@@ -87,12 +107,16 @@ final class NativeStreamService: NativeStreamServicing, @unchecked Sendable {
             }
 
             log.notice("Native extractor returned no playable stream for \(videoID, privacy: .public) after \(Date().timeIntervalSince(startedAt), privacy: .public)s")
-            throw YouTubeServiceError.streamExtractionFailed
+            guard !attemptedAuthentication else { throw YouTubeServiceError.streamExtractionFailed }
+            return try await resolveAuthenticated(videoID: videoID, quality: quality, cacheKey: cacheKey, startedAt: startedAt)
         } catch is CancellationError {
             throw CancellationError()
+        } catch let error as YouTubeServiceError {
+            throw error
         } catch {
             log.notice("Native extraction failed for \(videoID, privacy: .public): \(String(describing: error), privacy: .public)")
-            throw YouTubeServiceError.streamExtractionFailed
+            guard !attemptedAuthentication else { throw YouTubeServiceError.streamExtractionFailed }
+            return try await resolveAuthenticated(videoID: videoID, quality: quality, cacheKey: cacheKey, startedAt: startedAt)
         }
     }
 
@@ -132,6 +156,25 @@ final class NativeStreamService: NativeStreamServicing, @unchecked Sendable {
             log.notice("Native HLS audio playlist probe failed for \(videoID, privacy: .public): \(String(describing: error), privacy: .public)")
             return nil
         }
+    }
+
+    /// Cookie + SAPISIDHASH `/player` after the anonymous WEB/visionOS extractor comes back empty.
+    private func resolveAuthenticated(
+        videoID: String,
+        quality: VideoQuality,
+        cacheKey: String,
+        startedAt: Date
+    ) async throws -> NativeStreamResult {
+        var url = try await authenticatedPlayer.resolve(videoID: videoID, quality: quality)
+        if quality == .audioOnly {
+            guard let audio = try await audioPlaylistURL(from: url, videoID: videoID) else {
+                throw YouTubeServiceError.streamExtractionFailed
+            }
+            url = audio
+        }
+        await cache.set(videoID: videoID, formatID: cacheKey, url: url, storyboard: nil)
+        log.info("Resolved authenticated InnerTube stream for \(videoID, privacy: .public) in \(Date().timeIntervalSince(startedAt), privacy: .public)s")
+        return NativeStreamResult(url: url, storyboard: nil)
     }
 
     /// Reads the player response's HLS manifest URL without triggering signature deciphering.
