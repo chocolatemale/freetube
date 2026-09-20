@@ -77,6 +77,7 @@ final class PlayerStateManager {
     var captionCues: [CaptionCue] = []
     var captionTask: Task<Void, Never>?
     var captionTracksVideoID: String?
+    var captionTracksDidLoad = false
     private(set) var storyboard: VideoStoryboard?
     private(set) var commentsCountText: String?
     private(set) var isLoadingMoreRecommendations = false

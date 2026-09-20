@@ -66,6 +66,16 @@ and `gwal3n` are configured in the local clone.
 
 ## YouTube / InnerTube pitfalls
 
+- Never auto-wipe Keychain cookies. Home, Music, player, 401, 403,
+  `UNAUTHENTICATED`, and `LOGIN_REQUIRED` / "Sign in to confirm you’re not a
+  bot" all used to call `handleExpiredSession` and signed the user out while
+  official YouTube still worked. Only the Sign out / Reset session buttons may
+  clear cookies. `InnerTubeHTTP.sessionError` must stay a no-op.
+- Login is complete when SAPISID (or `__Secure-3PAPISID`) plus a SID family
+  cookie exist. Do not wait for `LOGIN_INFO`. Google's "new sign-in" email fires
+  when the Google password is accepted, which can happen before the YouTube
+  bounce mints cookies — poll the ephemeral store; don't read
+  `WKWebsiteDataStore.default()`.
 - `WEB_REMIX` (YouTube Music) needs an **origin-bound** `SAPISIDHASH` for
   `https://music.youtube.com`; YouTubeKit's `www.youtube.com` hash is rejected. See
   `MusicService.sapisidHash`.
@@ -161,8 +171,13 @@ Xcode 27 ships no Simulator.app; the GUI is `Xcode.app/Contents/Applications/Dev
   next request. Music queues skip video `/next`; if they run out, refill from radio.
 - After every user-facing fix, archive and upload TestFlight Internal (`scripts/testflight.sh`)
   and attach the processed build to group `6a370cb9-8987-4e1f-920b-688f334e17f2`. Do not wait
-  to be asked. `MARKETING_VERSION` stays `1.0`; `CURRENT_PROJECT_VERSION` is the UTC
-  timestamp that distinguishes TestFlight builds.
+  to be asked. Current train is `MARKETING_VERSION` `1.1`; `CURRENT_PROJECT_VERSION` is
+  the UTC timestamp. Never lower the short version: TestFlight groups by it, and
+  `1.0` is older than the already-installed `1.0.20260917`, so pull-to-refresh hides
+  the new build. Attach as soon as App Store Connect lists the build, not after
+  `VALID`: auto-notify fires once at readiness, and if the Internal group is not on
+  the build yet testers get no TestFlight push. The `buildBetaNotifications` API is
+  external-only and returns 409 for Internal.
 - Home pull-to-refresh must call `home(chipParams:)` again. Replaying a chip
   `continuationCommand` is how chip taps load a filter; doing that on refresh returns the
   same page, so the feed looks unchanged.
@@ -185,6 +200,19 @@ Xcode 27 ships no Simulator.app; the GUI is `Xcode.app/Contents/Applications/Dev
   a leftover 140 item still arrives, clamp the displayed duration and synthesize natural
   end at the metadata length so auto-next fires at the real last note. Changing cache
   key `native-audioOnly` → `native-audioOnly-v2` is what drops the old doubled URLs.
+- Landscape must height-cap the 16:9 player to the viewport (`PlayerSurfaceLayout`).
+  Full-width 16:9 on a modern iPhone is taller than the screen; keeping that frame
+  and only lifting the timeline crops the bottom of the picture, which is where
+  burned-in captions live. Soft `CaptionOverlay` still uses `CaptionOverlayPlacement`
+  with the same timeline inset. Do not hide the CC button just because the fetch
+  returned no tracks — burned-in subs are not tracks, and a missing button looks
+  like the control was removed.
 - Icon Composer blanks a thin evenodd outline: the 2026-09-17 YouTube ring compiled to a
   white 120×120 with two dark pixels. Keep one filled path, with `width`/`height` like the
-  original mark, and no `fill-rule="evenodd"`.
+  original mark, and no `fill-rule="evenodd"`. The SVG's `width`/`height` are points on a
+  ~1024 canvas, so `1600px` at `scale` `0.62` fills the icon (~2.5% inset). Official YouTube
+  padding is ~15% per side / ~70% mark width; keep `scale` `0.45` for this asset.
+- Opening a video must not sign the user out. Native StreamKit is anonymous; a
+  `LOGIN_REQUIRED` player response is a bot wall. Cookie `/player` (IOS then
+  TVHTML5) is the signed-in fallback. Do not resurrect the simply-embedded TV
+  client, and do not call `handleExpiredSession` from playback or feed errors.

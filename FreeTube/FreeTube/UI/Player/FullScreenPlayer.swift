@@ -83,7 +83,11 @@ struct FullScreenPlayer: View {
                 ? min(360, proxy.size.width * 0.38)
                 : 0
             let surfaceWidth = proxy.size.width - chapterPanelWidth
-            let compactSurfaceHeight = surfaceWidth * 9 / 16
+            let compactSurfaceHeight = PlayerSurfaceLayout.compactHeight(
+                width: surfaceWidth,
+                viewportHeight: proxy.size.height,
+                isLandscape: isLandscape
+            )
             let expandedSurfaceHeight = usesPortraitFullscreen
                 ? proxy.size.height
                 : expandedPlayerSurfaceHeight(
@@ -132,7 +136,15 @@ struct FullScreenPlayer: View {
                         }
                     )
                     PlayerArtworkBackdrop(artwork: player.currentArtwork, state: player.loadState, isAudioOnly: player.isAudioOnlySession)
-                    CaptionOverlay(text: player.currentCaptionText, controlsVisible: playerControlsVisible)
+                    CaptionOverlay(
+                        text: player.currentCaptionText,
+                        bottomPadding: CaptionOverlayPlacement.bottomPadding(
+                            controlsVisible: playerControlsVisible,
+                            timelineBottomPadding: timelineBottomPadding(
+                                in: CGSize(width: surfaceWidth, height: proxy.size.height)
+                            )
+                        )
+                    )
                     DownloadProgressOverlay(
                         state: player.loadState,
                         showsStartupIndicator: !playerControlsVisible
@@ -423,12 +435,10 @@ struct FullScreenPlayer: View {
 
     // MARK: - Lower section: panel vs channel-push
 
-    /// The video remains full-width in landscape. When its 16:9 height exceeds a short phone
-    /// viewport, lift only the timeline by that overflow so the picture geometry does not change.
-    private func timelineBottomPadding(in availableSize: CGSize) -> CGFloat {
-        let aspectHeight = availableSize.width * 9 / 16
-        guard verticalSizeClass == .compact else { return 8 }
-        return max(22, aspectHeight - availableSize.height + 16)
+    /// Landscape padding is a home-indicator inset only. The surface itself is height-capped
+    /// to the viewport, so there is no cropped 16:9 overflow to lift the timeline through.
+    private func timelineBottomPadding(in _: CGSize) -> CGFloat {
+        PlayerSurfaceLayout.timelineBottomPadding(isLandscape: verticalSizeClass == .compact)
     }
 
     /// Uses AVPlayer's display-correct dimensions for portrait/tall media. Tall videos start at
@@ -436,7 +446,11 @@ struct FullScreenPlayer: View {
     /// the familiar 16:9 player as the lower panel scrolls, matching YouTube's expanding header.
     private func expandedPlayerSurfaceHeight(width: CGFloat, viewportHeight: CGFloat) -> CGFloat {
         guard width > 0 else { return 0 }
-        let compactHeight = width * 9 / 16
+        let compactHeight = PlayerSurfaceLayout.compactHeight(
+            width: width,
+            viewportHeight: viewportHeight,
+            isLandscape: verticalSizeClass == .compact
+        )
         let size = player.videoPresentationSize
         guard verticalSizeClass != .compact,
               size.width > 0, size.height > 0 else { return compactHeight }
@@ -1066,38 +1080,50 @@ struct FullScreenPlayer: View {
         }
     }
 
-    /// Subtitle picker. Hidden (rather than disabled) when the video offers no tracks, so the
-    /// control row stays uncluttered for the many videos without captions.
+    /// Subtitle picker. Stays on the bar for video sessions so a missing button is not mistaken
+    /// for "this video has no CC". Music hides it. An empty fetch still shows the control.
     @ViewBuilder
     private var captionsPlayerMenu: some View {
-        if player.hasCaptionTracks {
+        let availability = player.captionControlAvailability
+        if availability != .audioOnly {
             Menu {
-                Button {
-                    player.selectCaption(nil)
-                    showPlayerControls()
-                } label: {
-                    if player.selectedCaptionTrack == nil {
-                        Label("Off", systemImage: "checkmark")
-                    } else {
-                        Text("Off")
-                    }
-                }
-                ForEach(player.captionTracks) { track in
+                switch availability {
+                case .loading:
+                    Text("Loading captions…")
+                case .empty:
+                    Text("No captions")
+                case .ready:
                     Button {
-                        player.selectCaption(track)
+                        player.selectCaption(nil)
                         showPlayerControls()
                     } label: {
-                        if player.selectedCaptionTrack?.id == track.id {
-                            Label(track.displayName, systemImage: "checkmark")
+                        if player.selectedCaptionTrack == nil {
+                            Label("Off", systemImage: "checkmark")
                         } else {
-                            Text(track.displayName)
+                            Text("Off")
                         }
                     }
+                    ForEach(player.captionTracks) { track in
+                        Button {
+                            player.selectCaption(track)
+                            showPlayerControls()
+                        } label: {
+                            if player.selectedCaptionTrack?.id == track.id {
+                                Label(track.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(track.displayName)
+                            }
+                        }
+                    }
+                case .audioOnly:
+                    EmptyView()
                 }
             } label: {
                 Image(systemName: player.selectedCaptionTrack == nil ? "captions.bubble" : "captions.bubble.fill")
                     .playerTopControl()
+                    .opacity(availability == .empty ? 0.45 : 1)
             }
+            .disabled(availability != .ready)
             .accessibilityLabel("Captions")
         }
     }

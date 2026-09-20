@@ -59,6 +59,7 @@ struct SponsorBlockTimeline: View {
             }
             .font(.caption2.monospacedDigit())
             .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.75), radius: 2, y: 1)
 
             GeometryReader { proxy in
                 let width = max(proxy.size.width, 1)

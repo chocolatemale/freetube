@@ -1,12 +1,12 @@
 import SwiftUI
 
 /// Draws the active caption line over the player surface, YouTube-style: white text on a
-/// translucent black plate, bottom-centred, lifted a little while the transport controls are
-/// showing so it never sits under the timeline.
+/// translucent black plate, bottom-centred. `bottomPadding` comes from
+/// `CaptionOverlayPlacement` so it tracks the timeline's orientation-aware inset.
 @available(iOS 17.0, *)
 struct CaptionOverlay: View {
     let text: String?
-    let controlsVisible: Bool
+    let bottomPadding: CGFloat
 
     var body: some View {
         VStack {
@@ -21,7 +21,7 @@ struct CaptionOverlay: View {
                     .padding(.vertical, 4)
                     .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     .padding(.horizontal, 24)
-                    .padding(.bottom, controlsVisible ? 44 : 12)
+                    .padding(.bottom, bottomPadding)
                     .transition(.opacity)
             }
         }
