@@ -178,6 +178,9 @@ final class PlayerStateManager {
     private var readinessContinuation: CheckedContinuation<ItemReadiness, Never>?
     private var readinessItem: AVPlayerItem?
     private var readinessToken = 0
+    /// Retained for the current HLS item. `AVAssetResourceLoader.delegate` is weak, so dropping
+    /// this lets AVPlayer fall back to `AppleCoreMedia` and googlevideo 403s every segment.
+    private var mediaLoader: HLSResourceLoaderDelegate?
     private var itemErrorLogObservation: NSObjectProtocol?
     private var itemAccessLogObservation: NSObjectProtocol?
     private var playerErrorObservation: NSKeyValueObservation?
@@ -343,7 +346,7 @@ final class PlayerStateManager {
         seekRequestID += 1
         refreshArtwork(for: synthetic)
 
-        let item = AVPlayerItem(url: fileURL)
+        let item = makeItem(url: fileURL)
         loadItem(item)
         loadState = .readyToPlay
         updateNowPlaying()
@@ -821,6 +824,7 @@ final class PlayerStateManager {
         loadState = .idle
         hasEnded = false
         player.removeAllItems()
+        mediaLoader = nil
         playbackHistory.removeAll()
         playbackHistoryIndex = -1
         NowPlayingCenter.clear()
@@ -1008,6 +1012,12 @@ final class PlayerStateManager {
     /// queue down to nothing first and then insert. Also wires KVO so we hear about decode/auth
     /// failures the moment they happen (CoreMedia's `CFByteFlume err=-12939` style messages don't
     /// surface a structured `NSError` otherwise).
+    private func makeItem(url: URL, proofOfOrigin: String? = nil) -> AVPlayerItem {
+        let prepared = PlaybackMediaLoader.prepare(url, proofOfOrigin: proofOfOrigin)
+        mediaLoader = prepared.loader
+        return AVPlayerItem(asset: prepared.asset)
+    }
+
     private func loadItem(_ item: AVPlayerItem) {
         // Do not log the asset URL or path. Direct YouTube assets contain signed credentials in
         // both components; the candidate strategy is logged immediately before this method.
@@ -1163,7 +1173,7 @@ final class PlayerStateManager {
             }
 
             log.info("resolveAndPlay: testing candidate=\(candidate.strategy.rawValue, privacy: .public) after \(Date().timeIntervalSince(resolutionStartedAt), privacy: .public)s")
-            let item = AVPlayerItem(url: candidate.source.url)
+            let item = makeItem(url: candidate.source.url, proofOfOrigin: candidate.proofOfOrigin)
             applyQualityCap(to: item)
             itemLoadStartedAt = Date()
             loadItem(item)

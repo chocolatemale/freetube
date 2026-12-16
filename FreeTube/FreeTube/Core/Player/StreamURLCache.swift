@@ -14,6 +14,7 @@ actor StreamURLCache {
     private struct Entry {
         let url: URL
         let storyboard: VideoStoryboard?
+        let proofOfOrigin: String?
         let expiresAt: Date
     }
 
@@ -29,19 +30,30 @@ actor StreamURLCache {
         getEntry(videoID: videoID, formatID: formatID)?.url
     }
 
-    func getEntry(videoID: String, formatID: String) -> (url: URL, storyboard: VideoStoryboard?)? {
+    func getEntry(videoID: String, formatID: String) -> (url: URL, storyboard: VideoStoryboard?, proofOfOrigin: String?)? {
         let key = Key(videoID: videoID, formatID: formatID)
         guard let entry = entries[key] else { return nil }
         if entry.expiresAt < .now {
             entries[key] = nil
             return nil
         }
-        return (entry.url, entry.storyboard)
+        return (entry.url, entry.storyboard, entry.proofOfOrigin)
     }
 
-    func set(videoID: String, formatID: String, url: URL, storyboard: VideoStoryboard? = nil) {
+    func set(
+        videoID: String,
+        formatID: String,
+        url: URL,
+        storyboard: VideoStoryboard? = nil,
+        proofOfOrigin: String? = nil
+    ) {
         let key = Key(videoID: videoID, formatID: formatID)
-        entries[key] = Entry(url: url, storyboard: storyboard, expiresAt: .now.addingTimeInterval(ttl))
+        entries[key] = Entry(
+            url: url,
+            storyboard: storyboard,
+            proofOfOrigin: proofOfOrigin,
+            expiresAt: .now.addingTimeInterval(ttl)
+        )
         log.debug("Cached stream URL for \(videoID, privacy: .public)/\(formatID, privacy: .public)")
     }
 

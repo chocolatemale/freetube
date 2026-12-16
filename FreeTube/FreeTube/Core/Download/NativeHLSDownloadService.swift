@@ -24,6 +24,7 @@ nonisolated final class NativeHLSDownloadService: @unchecked Sendable {
         maximumHeight: Int,
         audioOnly: Bool,
         concurrency: Int,
+        proofOfOrigin: String? = nil,
         progress: @escaping ProgressHandler
     ) async throws {
         let workDirectory = FileManager.default.temporaryDirectory
@@ -31,7 +32,7 @@ nonisolated final class NativeHLSDownloadService: @unchecked Sendable {
         try FileManager.default.createDirectory(at: workDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDirectory) }
 
-        let masterText = try await fetchText(manifestURL)
+        let masterText = try await fetchText(manifestURL, proofOfOrigin: proofOfOrigin)
         let master = try Self.parseMaster(masterText, baseURL: manifestURL)
 
         let selections: [Rendition]
@@ -64,7 +65,7 @@ nonisolated final class NativeHLSDownloadService: @unchecked Sendable {
         for rendition in selections {
             let text = rendition.url == manifestURL && master.video.isEmpty
                 ? masterText
-                : try await fetchText(rendition.url)
+                : try await fetchText(rendition.url, proofOfOrigin: proofOfOrigin)
             let playlist = try Self.parseMedia(text, baseURL: rendition.url)
             log.info("Parsed HLS \(rendition.kind.label, privacy: .public) playlist resources=\(playlist.resources.count, privacy: .public)")
             prepared.append((rendition, playlist))
@@ -82,7 +83,8 @@ nonisolated final class NativeHLSDownloadService: @unchecked Sendable {
                 item.playlist.resources,
                 into: trackDirectory,
                 concurrency: max(1, min(16, concurrency)),
-                tracker: tracker
+                tracker: tracker,
+                proofOfOrigin: proofOfOrigin
             )
             let trackExtension = item.playlist.hasInitializationSegment ? "mp4" : "ts"
             let trackURL = workDirectory.appendingPathComponent("track-\(index).\(trackExtension)")
@@ -140,6 +142,7 @@ nonisolated final class NativeHLSDownloadService: @unchecked Sendable {
     func downloadProgressive(
         _ source: URL,
         to destination: URL,
+        proofOfOrigin: String? = nil,
         progress: @escaping ProgressHandler
     ) async throws {
         let chunk: Int64 = 10 * 1024 * 1024
@@ -152,8 +155,7 @@ nonisolated final class NativeHLSDownloadService: @unchecked Sendable {
         var total: Int64 = -1
         repeat {
             try Task.checkCancellation()
-            var request = URLRequest(url: source)
-            request.timeoutInterval = 60
+            var request = PlaybackMediaLoader.urlRequest(source, proofOfOrigin: proofOfOrigin, timeout: 60)
             request.setValue("bytes=\(offset)-\(offset + chunk - 1)", forHTTPHeaderField: "Range")
             let (data, response) = try await session.data(for: request)
             try Self.validate(response)
@@ -185,9 +187,8 @@ nonisolated final class NativeHLSDownloadService: @unchecked Sendable {
 
     // MARK: - Networking
 
-    private func fetchText(_ url: URL) async throws -> String {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 30
+    private func fetchText(_ url: URL, proofOfOrigin: String? = nil) async throws -> String {
+        let request = PlaybackMediaLoader.urlRequest(url, proofOfOrigin: proofOfOrigin, timeout: 30)
         let (data, response) = try await session.data(for: request)
         try Self.validate(response)
         guard let text = String(data: data, encoding: .utf8), text.hasPrefix("#EXTM3U") else {
@@ -200,7 +201,8 @@ nonisolated final class NativeHLSDownloadService: @unchecked Sendable {
         _ resources: [MediaResource],
         into directory: URL,
         concurrency: Int,
-        tracker: ProgressTracker
+        tracker: ProgressTracker,
+        proofOfOrigin: String? = nil
     ) async throws -> [URL] {
         let session = self.session
         let downloadOne: @Sendable (Int) async throws -> (Int, URL) = { index in
@@ -210,8 +212,7 @@ nonisolated final class NativeHLSDownloadService: @unchecked Sendable {
             for attempt in 1...3 {
                 do {
                     try Task.checkCancellation()
-                    var request = URLRequest(url: resource.url)
-                    request.timeoutInterval = 30
+                    var request = PlaybackMediaLoader.urlRequest(resource.url, proofOfOrigin: proofOfOrigin, timeout: 30)
                     if let range = resource.byteRange {
                         request.setValue("bytes=\(range.lowerBound)-\(range.upperBound)", forHTTPHeaderField: "Range")
                     }

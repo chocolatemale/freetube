@@ -485,7 +485,8 @@ final class DownloadManager: TemporaryDownloading {
                 audioOnly: quality == .audioOnly,
                 quality: quality,
                 video: video,
-                snapshotID: snapshotID
+                snapshotID: snapshotID,
+                proofOfOrigin: resolved.proofOfOrigin
             )
             try await validateDownloadedFile(at: destination, quality: quality, videoID: video.id)
             await persistDownloaded(video: video, fileURL: destination, quality: quality)
@@ -507,7 +508,8 @@ final class DownloadManager: TemporaryDownloading {
             try? FileManager.default.removeItem(at: destination)
             if NativeHLSDownloadService.isAuthorizationFailure(error) {
                 log.notice("native-download[\(video.id, privacy: .public)] authorization failed; invalidating the signed URL and resolving once more")
-                await StreamURLCache.shared.remove(videoID: video.id, formatID: "native-\(quality.rawValue)")
+                let cacheKey = quality == .audioOnly ? "native-audioOnly-v4" : "native-\(quality.rawValue)-v4"
+                await StreamURLCache.shared.remove(videoID: video.id, formatID: cacheKey)
                 do {
                     let refreshed = try await NativeStreamService().resolve(video: video, quality: quality)
                     try await downloadResolvedSource(
@@ -516,7 +518,8 @@ final class DownloadManager: TemporaryDownloading {
                         audioOnly: quality == .audioOnly,
                         quality: quality,
                         video: video,
-                        snapshotID: snapshotID
+                        snapshotID: snapshotID,
+                        proofOfOrigin: refreshed.proofOfOrigin
                     )
                     try await validateDownloadedFile(at: destination, quality: quality, videoID: video.id)
                     await persistDownloaded(video: video, fileURL: destination, quality: quality)
@@ -1115,7 +1118,8 @@ final class DownloadManager: TemporaryDownloading {
         audioOnly: Bool,
         quality: VideoQuality,
         video: Video,
-        snapshotID: String
+        snapshotID: String,
+        proofOfOrigin: String? = nil
     ) async throws {
         let fragmentCount = max(1, min(16, preferences.concurrentFragments))
         if NativeHLSDownloadService.isProgressiveSource(source) {
@@ -1123,7 +1127,11 @@ final class DownloadManager: TemporaryDownloading {
             // to disk directly instead of handing it to the HLS parser (which would read the
             // whole file as text, reject it, and fall back to yt-dlp).
             log.info("native-download[\(video.id, privacy: .public)] progressive transfer")
-            try await NativeHLSDownloadService().downloadProgressive(source, to: destination) { [weak self] progress in
+            try await NativeHLSDownloadService().downloadProgressive(
+                source,
+                to: destination,
+                proofOfOrigin: proofOfOrigin
+            ) { [weak self] progress in
                 Task { @MainActor in
                     guard let self else { return }
                     self.handleProgress(
@@ -1147,7 +1155,8 @@ final class DownloadManager: TemporaryDownloading {
             destination: destination,
             maximumHeight: quality.heightCap ?? 1080,
             audioOnly: audioOnly,
-            concurrency: fragmentCount
+            concurrency: fragmentCount,
+            proofOfOrigin: proofOfOrigin
         ) { [weak self] progress in
             Task { @MainActor in
                 guard let self else { return }

@@ -20,18 +20,22 @@ import OSLog
 /// 4. For `.m3u8` responses we rewrite every absolute URL in the playlist back to the custom scheme,
 ///    so AVPlayer's subsequent segment requests also flow through this delegate.
 @available(iOS 17.0, *)
-final class HLSResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate {
+nonisolated final class HLSResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
     static let customScheme = "freetubehls"
 
-    private let userAgent: String
+    let queue = DispatchQueue(label: "com.leshko.freetube.hls-loader")
     private let session: URLSession
+    private let proofOfOrigin: String?
     private let log = AppLog(subsystem: "com.leshko.freetube", category: "HLSLoader")
 
-    init(userAgent: String) {
-        self.userAgent = userAgent
+    init(proofOfOrigin: String? = nil) {
+        self.proofOfOrigin = proofOfOrigin
         let config = URLSessionConfiguration.ephemeral
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        self.session = URLSession(configuration: config)
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.httpCookieStorage = nil
+        session = URLSession(configuration: config)
         super.init()
     }
 
@@ -42,12 +46,15 @@ final class HLSResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate {
     /// will silently re-encode characters like `%2C` (comma) on round-trip. Any re-encoding makes the
     /// CDN's signature check fail with HTTP 403. Preserving the exact byte sequence is mandatory.
     static func rewrite(_ url: URL) -> URL? {
-        let s = url.absoluteString
-        if s.hasPrefix("https://") {
-            return URL(string: "\(customScheme)+https://" + s.dropFirst("https://".count))
+        URL(string: rewriteString(url.absoluteString) ?? url.absoluteString)
+    }
+
+    static func rewriteString(_ value: String) -> String? {
+        if value.hasPrefix("https://") {
+            return "\(customScheme)+https://" + value.dropFirst("https://".count)
         }
-        if s.hasPrefix("http://") {
-            return URL(string: "\(customScheme)+http://" + s.dropFirst("http://".count))
+        if value.hasPrefix("http://") {
+            return "\(customScheme)+http://" + value.dropFirst("http://".count)
         }
         return nil
     }
@@ -93,8 +100,7 @@ final class HLSResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate {
     // MARK: - Request handling
 
     private func handle(loadingRequest: AVAssetResourceLoadingRequest, realURL: URL) async {
-        var request = URLRequest(url: realURL)
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        var request = PlaybackMediaLoader.urlRequest(realURL, proofOfOrigin: proofOfOrigin)
         log.debug("→ GET \(SecurityHardening.redactedForLog(realURL), privacy: .public)")
 
         // Honor any byte-range the player asked for. AVPlayer issues ranged GETs for media segments;
@@ -142,7 +148,7 @@ final class HLSResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate {
             // Then every segment fetch comes back to us, preserving the same UA + auth context.
             let outgoing: Data
             if isPlaylist, let text = String(data: data, encoding: .utf8) {
-                outgoing = rewriteManifest(text).data(using: .utf8) ?? data
+                outgoing = Self.rewritePlaylist(text, proofOfOrigin: proofOfOrigin).data(using: .utf8) ?? data
             } else {
                 outgoing = data
             }
@@ -173,28 +179,22 @@ final class HLSResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate {
     /// `URI="…"` attributes inside `#EXT-X-MEDIA` / `#EXT-X-MAP` / `#EXT-X-KEY`) from `https://`
     /// to our custom scheme. Relative paths are left alone — AVPlayer resolves them against the
     /// (already rewritten) playlist's own URL, so they'll inherit the custom scheme.
-    private func rewriteManifest(_ manifest: String) -> String {
+    static func rewritePlaylist(_ manifest: String, proofOfOrigin: String? = nil) -> String {
         manifest.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
-            let trimmed = String(line).trimmingCharacters(in: .whitespaces)
-
-            // Standalone URL line (segment or sub-playlist reference).
+            let raw = String(line)
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
-                if let url = URL(string: trimmed), let rewritten = Self.rewrite(url) {
-                    return rewritten.absoluteString
-                }
+                return rewriteString(PlaybackMediaLoader.applyingProofOfOrigin(trimmed, token: proofOfOrigin)) ?? raw
             }
-
-            // Tag lines that embed URIs as quoted attributes.
             if trimmed.hasPrefix("#") && trimmed.contains("URI=\"") {
-                return rewriteURIAttributes(in: String(line))
+                return rewriteURIAttributes(in: raw, proofOfOrigin: proofOfOrigin)
             }
-
-            return String(line)
+            return raw
         }
         .joined(separator: "\n")
     }
 
-    private func rewriteURIAttributes(in line: String) -> String {
+    private static func rewriteURIAttributes(in line: String, proofOfOrigin: String?) -> String {
         var result = ""
         var remainder = Substring(line)
         let marker = "URI=\""
@@ -206,11 +206,8 @@ final class HLSResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate {
                 return result
             }
             let urlText = String(remainder[..<closing])
-            if let url = URL(string: urlText), let rewritten = Self.rewrite(url) {
-                result.append(rewritten.absoluteString)
-            } else {
-                result.append(urlText)
-            }
+            let stamped = PlaybackMediaLoader.applyingProofOfOrigin(urlText, token: proofOfOrigin)
+            result.append(rewriteString(stamped) ?? stamped)
             remainder = remainder[closing...]
         }
         result.append(String(remainder))

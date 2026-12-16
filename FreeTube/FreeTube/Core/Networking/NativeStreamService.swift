@@ -31,14 +31,29 @@ final class NativeStreamService: NativeStreamServicing, @unchecked Sendable {
         let videoID = video.id
         // Bump the audio-only key so a cached itag 140 DASH `m4a` (2× duration / silent
         // second half) cannot win over an HLS audio playlist on the next play.
-        let cacheKey = quality == .audioOnly ? "native-audioOnly-v2" : "native-\(quality.rawValue)"
+        // v4 drops cached HLS that 403s on media playlists. Public watch-page extracts carry pot.
+        let cacheKey = quality == .audioOnly ? "native-audioOnly-v4" : "native-\(quality.rawValue)-v4"
         if let cached = await cache.getEntry(videoID: videoID, formatID: cacheKey) {
             log.debug("Native stream cache hit for \(videoID, privacy: .public)")
-            return NativeStreamResult(url: cached.url, storyboard: cached.storyboard)
+            return NativeStreamResult(url: cached.url, storyboard: cached.storyboard, proofOfOrigin: cached.proofOfOrigin)
         }
 
         let startedAt = Date()
         log.info("Resolving native stream for \(videoID, privacy: .public) at \(quality.rawValue, privacy: .public) live=\(video.isLive, privacy: .public)")
+        let extracted = await publicExtraction(videoID: videoID)
+        try Task.checkCancellation()
+        if let extracted,
+           let accepted = try await accepted(
+            extracted.url,
+            videoID: videoID,
+            quality: quality,
+            cacheKey: cacheKey,
+            startedAt: startedAt,
+            proofOfOrigin: extracted.proofOfOrigin,
+            source: "public-watch"
+           ) {
+            return accepted
+        }
         // A browser login cannot authenticate IOS. Use the matching WEB session first;
         // anonymous extraction remains useful when the authenticated request is rejected.
         let attemptedAuthentication = hasAuthenticatedSession()
@@ -68,18 +83,21 @@ final class NativeStreamService: NativeStreamServicing, @unchecked Sendable {
             // twice the real length with a silent second half.
             if let hls = try await hlsManifestURL(from: youtube, videoID: videoID) {
                 if quality == .audioOnly {
-                    if let audio = try await audioPlaylistURL(from: hls, videoID: videoID) {
+                    if let audio = try await audioPlaylistURL(from: hls, videoID: videoID),
+                       await HLSMediaValidator.canPlay(audio) {
                         let storyboard = await storyboard(from: youtube, videoID: videoID)
                         await cache.set(videoID: videoID, formatID: cacheKey, url: audio, storyboard: storyboard)
                         log.info("Resolved native HLS audio playlist for \(videoID, privacy: .public) in \(Date().timeIntervalSince(startedAt), privacy: .public)s")
                         return NativeStreamResult(url: audio, storyboard: storyboard)
                     }
-                    log.notice("Native HLS master had no audio rendition for \(videoID, privacy: .public); trying progressive audio")
-                } else {
+                    log.notice("Native HLS audio playlist failed media probe for \(videoID, privacy: .public)")
+                } else if await HLSMediaValidator.canPlay(hls) {
                     let storyboard = await storyboard(from: youtube, videoID: videoID)
                     await cache.set(videoID: videoID, formatID: cacheKey, url: hls, storyboard: storyboard)
                     log.info("Resolved native HLS for \(videoID, privacy: .public) in \(Date().timeIntervalSince(startedAt), privacy: .public)s")
                     return NativeStreamResult(url: hls, storyboard: storyboard)
+                } else {
+                    log.notice("Anonymous HLS failed media probe for \(videoID, privacy: .public)")
                 }
             }
 
@@ -139,10 +157,50 @@ final class NativeStreamService: NativeStreamServicing, @unchecked Sendable {
     }
 
     /// Fetches an HLS master and returns its default audio media playlist when one exists.
-    private func audioPlaylistURL(from masterURL: URL, videoID: String) async throws -> URL? {
+    private func publicExtraction(videoID: String) async -> YouTubeWebViewHLSExtractor.Extraction? {
+        await withTaskCancellationHandler {
+            await YouTubeWebViewHLSExtractor.shared.extract(videoID: videoID)
+        } onCancel: {
+            Task { @MainActor in
+                YouTubeWebViewHLSExtractor.shared.cancel()
+            }
+        }
+    }
+
+    private func accepted(
+        _ url: URL,
+        videoID: String,
+        quality: VideoQuality,
+        cacheKey: String,
+        startedAt: Date,
+        proofOfOrigin: String?,
+        source: String
+    ) async throws -> NativeStreamResult? {
+        var playable = url
+        if quality == .audioOnly {
+            guard let audio = try await audioPlaylistURL(from: url, videoID: videoID, proofOfOrigin: proofOfOrigin) else {
+                return nil
+            }
+            playable = audio
+        }
+        guard await HLSMediaValidator.canPlay(playable, proofOfOrigin: proofOfOrigin) else {
+            log.notice("\(source, privacy: .public) HLS failed media probe for \(videoID, privacy: .public)")
+            return nil
+        }
+        await cache.set(
+            videoID: videoID,
+            formatID: cacheKey,
+            url: playable,
+            storyboard: nil,
+            proofOfOrigin: proofOfOrigin
+        )
+        log.info("Resolved \(source, privacy: .public) stream for \(videoID, privacy: .public) in \(Date().timeIntervalSince(startedAt), privacy: .public)s pot=\(proofOfOrigin == nil ? "no" : "yes", privacy: .public)")
+        return NativeStreamResult(url: playable, storyboard: nil, proofOfOrigin: proofOfOrigin)
+    }
+
+    private func audioPlaylistURL(from masterURL: URL, videoID: String, proofOfOrigin: String? = nil) async throws -> URL? {
         do {
-            var request = URLRequest(url: masterURL)
-            request.timeoutInterval = 15
+            let request = PlaybackMediaLoader.urlRequest(masterURL, proofOfOrigin: proofOfOrigin, timeout: 15)
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode),
@@ -165,16 +223,19 @@ final class NativeStreamService: NativeStreamServicing, @unchecked Sendable {
         cacheKey: String,
         startedAt: Date
     ) async throws -> NativeStreamResult {
-        var url = try await authenticatedPlayer.resolve(videoID: videoID, quality: quality)
-        if quality == .audioOnly {
-            guard let audio = try await audioPlaylistURL(from: url, videoID: videoID) else {
-                throw YouTubeServiceError.streamExtractionFailed
-            }
-            url = audio
+        let url = try await authenticatedPlayer.resolve(videoID: videoID, quality: quality)
+        guard let accepted = try await accepted(
+            url,
+            videoID: videoID,
+            quality: quality,
+            cacheKey: cacheKey,
+            startedAt: startedAt,
+            proofOfOrigin: nil,
+            source: "cookieWEB"
+        ) else {
+            throw YouTubeServiceError.streamExtractionFailed
         }
-        await cache.set(videoID: videoID, formatID: cacheKey, url: url, storyboard: nil)
-        log.info("Resolved authenticated InnerTube stream for \(videoID, privacy: .public) in \(Date().timeIntervalSince(startedAt), privacy: .public)s")
-        return NativeStreamResult(url: url, storyboard: nil)
+        return accepted
     }
 
     /// Reads the player response's HLS manifest URL without triggering signature deciphering.

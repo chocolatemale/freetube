@@ -224,10 +224,19 @@ Xcode 27 ships no Simulator.app; the GUI is `Xcode.app/Contents/Applications/Dev
   session index / delegated account and STS, not hardcoded IOS/TV versions. Extract STS
   from that page (or its allowlisted player JS); never guess/pin it. Use `DATASYNC_ID`
   to bind the modern SID authorization hash and route brand accounts when present.
-- `NativeStreamService` must try WEB first when signed in. Returning an anonymous URL
-  first can fail later in AVPlayer, which excludes the whole native strategy and never
-  reaches the authenticated fallback. For Music, extract the default audio rendition
-  from authenticated HLS too, before caching. Preserve anonymous fallback and cancellation.
+- Public playback loads the watch URL in an off-screen ephemeral WKWebView and
+  keeps that page's HLS URL plus `pot`. Do not inject Keychain cookies into it: a
+  Google logout leaves a dead session that bot-walls a video the logged-out page
+  would play. Stamp `pot` with string surgery, never `URLComponents`. Keep the
+  webview opaque and real-sized but off-screen; `alpha≈0` / 1×1 never starts
+  `/player`. Do not let that page play: `mediaTypesRequiringUserActionForPlayback = .all`,
+  stub `HTMLMediaElement.play` / fullscreen / `window.open`, and call
+  `pauseAllMediaPlayback` plus `closeAllMediaPresentations`. Otherwise YouTube's
+  preroll and watch player present a system video window on top of FreeTube.
+  Remove the webview when the extract finishes. Do not use `WKWebsiteDataStore.default()` or copy cookies onto
+  `HTTPCookieStorage.shared`. Cache only after `HLSMediaValidator` loads a media
+  playlist. Bump `native-*-v4` when dropping pot-less 403 tickets. Cookie WEB
+  stays the fallback. For Music, take the default audio rendition before caching.
 - A playable response must be `OK`, match the requested video ID, and supply an HTTPS
   googlevideo URL. Progressive candidates must contain both supported video and audio,
   respect the quality cap, and cannot be cipher-only/adaptive video-only entries.
@@ -240,3 +249,8 @@ Xcode 27 ships no Simulator.app; the GUI is `Xcode.app/Contents/Applications/Dev
   until it really exists before claiming distribution. Read membership from
   `/betaGroups/{id}/relationships/builds`; this account rejects the inverse build-side
   endpoint with 403. Verify `IN_BETA_TESTING` separately.
+- Getting an HLS master is not playback. `rqh=1` media playlists 403 unless every
+  playlist and segment URL carries the `pot` from the official player. Route HLS
+  through `PlaybackMediaLoader` / `HLSResourceLoaderDelegate`, keep that delegate
+  retained, and give downloads the same headers and the same `pot`. Do not send
+  cookies to googlevideo.
